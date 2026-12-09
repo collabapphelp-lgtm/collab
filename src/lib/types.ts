@@ -69,6 +69,7 @@ export type UserProfile = {
   soundsCustom?: string[];
 
   /** Discover quick filters (see lib/discover-filters.ts). */
+  discoverMaxMiles?: number | null;
   discoverFilters?: { roles: string[]; instruments: string[]; sounds: string[]; intents: string[]; experience: string[] };
 };
 

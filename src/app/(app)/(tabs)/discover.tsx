@@ -11,7 +11,7 @@ import { Button } from '@/components/Button';
 import { ProfileView } from '@/components/ProfileView';
 import { GoingTo } from '@/components/GoingTo';
 import { DiscoverFilterSheet } from '@/components/DiscoverFilterSheet';
-import { NO_FILTERS, filterCount, passesFilters, saveFilters, type DiscoverFilters } from '@/lib/discover-filters';
+import { DISTANCE_OPTIONS, NO_FILTERS, filterCount, passesFilters, saveFilters, saveMaxMiles, withinMiles, type DiscoverFilters } from '@/lib/discover-filters';
 import { SafetyButton } from '@/components/SafetyButton';
 import { useAuth } from '@/lib/auth-context';
 import { canonicalList, displayName, optionFor, roleLine } from '@/lib/labels';
@@ -34,7 +34,14 @@ const PASS = '#6B6690';
  * One-tap filters under the header, built from what you said you're looking for and your own sound,
  * so the chips that matter to you come first. The full sheet (button top right) has everything.
  */
-function QuickFilters({ me, value, onChange }: { me: UserProfile; value: DiscoverFilters; onChange: (f: DiscoverFilters) => void }) {
+function QuickFilters(props: {
+  me: UserProfile;
+  value: DiscoverFilters;
+  onChange: (f: DiscoverFilters) => void;
+  maxMiles: number | null;
+  onPickDistance: () => void;
+}) {
+  const { me, value, onChange } = props;
   const styles = useStyles();
   const chips = useMemo(() => quickChips(me), [me]);
   const n = filterCount(value);
@@ -46,6 +53,12 @@ function QuickFilters({ me, value, onChange }: { me: UserProfile; value: Discove
   const all = [...extra, ...chips];
   return (
     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.quickWrap} contentContainerStyle={styles.quick}>
+      <QuickChip
+        label={props.maxMiles ? `Within ${props.maxMiles} mi` : 'Any distance'}
+        icon="location-outline"
+        on={props.maxMiles !== null}
+        onPress={props.onPickDistance}
+      />
       <QuickChip label="Everyone" on={n === 0} onPress={() => onChange(NO_FILTERS)} />
       {all.map((c) => (
         <QuickChip key={`${c.key}:${c.value}`} label={c.label} on={value[c.key].includes(c.value)} onPress={() => toggle(c.key, c.value)} />
@@ -54,16 +67,19 @@ function QuickFilters({ me, value, onChange }: { me: UserProfile; value: Discove
   );
 }
 
-function QuickChip({ label, on, onPress }: { label: string; on: boolean; onPress: () => void }) {
+function QuickChip({ label, on, onPress, icon }: { label: string; on: boolean; onPress: () => void; icon?: 'location-outline' }) {
   const styles = useStyles();
+  const tint = StyleSheet.flatten(on ? [styles.quickText, styles.quickTextOn] : styles.quickText)?.color as string | undefined;
   return (
     <Pressable
       onPress={onPress}
-      accessibilityRole="checkbox"
-      accessibilityState={{ checked: on }}
-      style={({ pressed }) => [styles.quickChip, on && styles.quickChipOn, pressed && { opacity: 0.8 }]}
+      accessibilityRole={icon ? 'button' : 'checkbox'}
+      accessibilityState={icon ? undefined : { checked: on }}
+      style={({ pressed }) => [styles.quickChip, icon && styles.quickChipIcon, on && styles.quickChipOn, pressed && { opacity: 0.8 }]}
     >
+      {icon ? <Ionicons name={icon} size={15} color={tint} /> : null}
       <Text style={[styles.quickText, on && styles.quickTextOn]}>{label}</Text>
+      {icon ? <Ionicons name="chevron-down" size={13} color={tint} /> : null}
     </Pressable>
   );
 }
@@ -108,6 +124,8 @@ export default function Discover() {
   const [welcome, setWelcome] = useState(() => consumeJustFinished());
   const [filters, setFilters] = useState<DiscoverFilters>(() => ({ ...NO_FILTERS, ...(profile?.discoverFilters ?? {}) }));
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [maxMiles, setMaxMiles] = useState<number | null>(() => profile?.discoverMaxMiles ?? null);
+  const [distanceOpen, setDistanceOpen] = useState(false);
   const activeFilters = filterCount(filters);
   const scrollRef = useRef<ScrollViewInstance>(null);
 
@@ -116,8 +134,8 @@ export default function Discover() {
   const { matches } = useMatches();
   const connected = useMemo(() => new Set((matches ?? []).map((m) => m.other.id)), [matches]);
   const visible = useCallback(
-    (list: Candidate[]) => list.filter((c) => !removed.has(c.profile.id) && !connected.has(c.profile.id) && passesFilters(c.profile, filters)),
-    [removed, connected, filters],
+    (list: Candidate[]) => list.filter((c) => !removed.has(c.profile.id) && !connected.has(c.profile.id) && passesFilters(c.profile, filters) && withinMiles(c.distanceMiles, maxMiles)),
+    [removed, connected, filters, maxMiles],
   );
   // Someone picked from the list view jumps to the front of the 1-on-1 card stack.
   const [front, setFront] = useState<string | null>(null);
@@ -184,6 +202,14 @@ export default function Discover() {
     setLoaded(null);
     setError(null);
     apply(await fetchQueue());
+  }
+
+  function pickDistance(max: number | null) {
+    setDistanceOpen(false);
+    setMaxMiles(max);
+    setFront(null);
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+    if (profile) saveMaxMiles(profile.id, max).catch((e) => console.warn('Saving distance failed', e));
   }
 
   function applyFilters(f: DiscoverFilters) {
@@ -279,7 +305,7 @@ export default function Discover() {
           </Pressable>
         </View>
       </View>
-      {profile ? <QuickFilters me={profile} value={filters} onChange={applyFilters} /> : null}
+      {profile ? <QuickFilters me={profile} value={filters} onChange={applyFilters} maxMiles={maxMiles} onPickDistance={() => setDistanceOpen(true)} /> : null}
 
       {queue === null ? (
         <View style={styles.center}>
@@ -340,13 +366,20 @@ export default function Discover() {
       ) : !error && more.length > 0 ? (
         <ExploreMore count={more.length} onExplore={exploreMore} />
       ) : (
-        activeFilters > 0 && !error ? (
-          <FilteredEmpty onClear={() => applyFilters(NO_FILTERS)} onEdit={() => setFiltersOpen(true)} />
+        (activeFilters > 0 || maxMiles !== null) && !error ? (
+          <FilteredEmpty
+            onClear={() => {
+              applyFilters(NO_FILTERS);
+              if (maxMiles !== null) pickDistance(null);
+            }}
+            onEdit={() => (activeFilters > 0 ? setFiltersOpen(true) : setDistanceOpen(true))}
+          />
         ) : (
           <EmptyState error={error} onRefresh={refresh} global={!!profile?.global} />
         )
       )}
 
+      <DistancePicker visible={distanceOpen} value={maxMiles} onPick={pickDistance} onClose={() => setDistanceOpen(false)} />
       <DiscoverFilterSheet
         key={filtersOpen ? 'open' : 'closed'}
         visible={filtersOpen}
@@ -467,6 +500,37 @@ function ActionButton({ kind, onPress, disabled }: { kind: 'pass' | 'like'; onPr
   );
 }
 
+/** A small menu for the distance chip: any distance (default), or a tighter limit. */
+function DistancePicker(props: { visible: boolean; value: number | null; onPick: (max: number | null) => void; onClose: () => void }) {
+  const styles = useStyles();
+  const colors = useColors();
+  const options: (number | null)[] = [null, ...DISTANCE_OPTIONS];
+  return (
+    <Modal visible={props.visible} transparent animationType="fade" onRequestClose={props.onClose}>
+      <Pressable style={styles.distBackdrop} onPress={props.onClose} accessibilityLabel="Close">
+        <Pressable style={styles.distSheet} onPress={() => {}}>
+          <Text style={styles.distTitle}>Show people within</Text>
+          {options.map((o) => {
+            const on = props.value === o;
+            return (
+              <Pressable
+                key={String(o)}
+                onPress={() => props.onPick(o)}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: on }}
+                style={({ pressed }) => [styles.distRow, pressed && { opacity: 0.7 }]}
+              >
+                <Text style={[styles.distText, on && styles.distTextOn]}>{o === null ? 'Any distance' : `${o} miles`}</Text>
+                {on ? <Ionicons name="checkmark" size={20} color={colors.blue} /> : null}
+              </Pressable>
+            );
+          })}
+        </Pressable>
+      </Pressable>
+    </Modal>
+  );
+}
+
 function FilteredEmpty({ onClear, onEdit }: { onClear: () => void; onEdit: () => void }) {
   const styles = useStyles();
   const colors = useColors();
@@ -563,6 +627,13 @@ const useStyles = makeStyles((colors) => ({
     borderWidth: 1.5,
     borderColor: '#E3EEF4',
   },
+  quickChipIcon: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  distBackdrop: { flex: 1, backgroundColor: 'rgba(10,12,16,0.5)', justifyContent: 'flex-end' },
+  distSheet: { backgroundColor: colors.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 20, paddingBottom: 36 },
+  distTitle: { fontFamily: fonts.heading, fontSize: 20, color: colors.text, marginBottom: 6 },
+  distRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 14 },
+  distText: { fontFamily: fonts.bodyMedium, fontSize: 17, color: colors.text },
+  distTextOn: { fontFamily: fonts.bodySemibold, color: colors.blue },
   quickChipOn: { backgroundColor: colors.inverse, borderColor: colors.inverse },
   quickText: { fontFamily: fonts.bodySemibold, fontSize: 14, color: '#2A3B4D' },
   quickTextOn: { color: colors.onInverse },

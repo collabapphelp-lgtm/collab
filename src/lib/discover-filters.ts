@@ -37,3 +37,15 @@ export async function saveFilters(uid: string, f: DiscoverFilters) {
   if (UI_PREVIEW) return;
   await setDoc(doc(db, 'users', uid), { discoverFilters: f }, { merge: true });
 }
+
+/** Quick distance limit on Discover. null = anyone your usual area already includes. */
+export const DISTANCE_OPTIONS = [2, 5, 10, 25] as const;
+
+export function withinMiles(miles: number | null, max: number | null) {
+  return max === null || (miles !== null && miles <= max);
+}
+
+export async function saveMaxMiles(uid: string, max: number | null) {
+  if (UI_PREVIEW) return;
+  await setDoc(doc(db, 'users', uid), { discoverMaxMiles: max }, { merge: true });
+}
