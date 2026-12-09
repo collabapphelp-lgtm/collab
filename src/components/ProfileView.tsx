@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Modal, Pressable, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { LinearGradient } from '@/components/ThemedGradient';
 import * as WebBrowser from 'expo-web-browser';
@@ -10,6 +10,7 @@ import { cleanMediaTitle, detectPlatform, INSTRUMENT_TYPES } from '@/lib/onboard
 import { canonicalList, fullName, lookingOptionFor, optionFor, roleLine, shortLocation } from '@/lib/labels';
 import { accentFor } from '@/lib/accent';
 import { LinkCard } from '@/components/LinkCard';
+import { VideoCard } from '@/components/VideoCard';
 import type { ShowcaseItem, ShowcaseMedia, UserProfile } from '@/lib/types';
 import { fonts, radius, makeStyles, useColors } from '@/lib/theme';
 
@@ -291,6 +292,11 @@ function mediaMeta(item: ShowcaseMedia) {
   return { kind, title: cleanMediaTitle(item.title, item.mediaKind) ?? (platform ? `${kind} link` : `${kind} snippet`) };
 }
 
+/** Uploaded videos (and direct links to video files) play right here too, with a preview frame. */
+function isVideo(item: ShowcaseMedia) {
+  return (item.source === 'upload' && item.mediaKind === 'video') || /\.(mp4|mov|m4v)(\?|$)/i.test(item.url);
+}
+
 /** Uploaded audio files (and direct links to audio files) play right here instead of opening a browser. */
 function isPlayable(item: ShowcaseMedia) {
   return item.mediaKind === 'audio' || /\.(mp3|m4a|wav|aac)(\?|$)/i.test(item.url);
@@ -340,6 +346,7 @@ function clock(sec: number) {
 /** The first track/video, big and dark, like a "now playing" card. */
 function FeaturedTrack({ item }: { item: ShowcaseMedia }) {
   if (isPlayable(item)) return <FeaturedAudio item={item} />;
+  if (isVideo(item)) return <VideoCard url={item.url} title={cleanMediaTitle(item.title, item.mediaKind)} />;
   return item.source === 'link' ? <LinkCard item={item} featured /> : <FeaturedLink item={item} />;
 }
 
@@ -437,6 +444,7 @@ function ShowcaseCard({ item }: { item: ShowcaseItem }) {
   }
 
   if (isPlayable(item)) return <FeaturedAudio item={item} label="TRACK" />;
+  if (isVideo(item)) return <VideoCard url={item.url} title={cleanMediaTitle(item.title, item.mediaKind)} />;
   if (item.source === 'link') return <LinkCard item={item} />;
 
   const { kind, title } = mediaMeta(item);
