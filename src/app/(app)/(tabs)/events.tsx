@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Modal } from 'react-native';
+import { Alert, Linking, Modal } from 'react-native';
 import { Image } from 'expo-image';
 import { CalendarPicker } from '@/components/CalendarPicker';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
@@ -7,7 +7,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from '@/components/ThemedGradient';
 import { router } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { EventsMap, inArea, MAP_SUPPORTED, type MapArea } from '@/components/EventsMap';
+import { EventsMap, MAP_SUPPORTED, type MapArea } from '@/components/EventsMap';
+import { BOROUGHS, inPlace, myPosition, NEAR_MILES, NYC_VIEW, zoomForMiles, type LatLng, type Place } from '@/lib/event-places';
 import { useAuth } from '@/lib/auth-context';
 import { useTeam } from '@/lib/team';
 import { dayHeading, metaFor, timeLabel, WINDOW_DAYS, ymd, type EventOccurrence } from '@/lib/events';
@@ -100,11 +101,59 @@ export default function Events() {
       ).filter((e) => inKind(e, kind, user?.uid)),
     [events, mine, when, kind, range, user?.uid],
   );
-  // ...and, after "Search this area", only what's inside the part of the map you were looking at.
+  // ...and then only one part of the city: near you, one borough, or the map area you searched.
   const [mapArea, setMapArea] = useState<MapArea | null>(null);
-  const [area, setArea] = useState<MapArea | null>(null);
-  const moved = !!mapArea && mapArea !== area;
-  const shown = useMemo(() => (area ? picked.filter((e) => inArea(e, area)) : picked), [picked, area]);
+  const [place, setPlace] = useState<Place | null>(null);
+  const [focus, setFocus] = useState<{ lat: number; lng: number; zoom: number; n: number } | null>(null);
+  const [me, setMe] = useState<LatLng | null>(null);
+  const [nearOpen, setNearOpen] = useState(false);
+  const moved = !!mapArea && !(place?.type === 'rect' && place.area === mapArea);
+  const shown = useMemo(() => picked.filter((e) => inPlace(e, place)), [picked, place]);
+  // Near me and boroughs also thin out the pins; a searched map area keeps every pin so you can keep exploring.
+  const pins = place && place.type !== 'rect' ? shown : picked;
+
+  const moveMap = (c: LatLng, zoom: number) => {
+    setMapArea(null);
+    setFocus((f) => ({ lat: c.lat, lng: c.lng, zoom, n: (f?.n ?? 0) + 1 }));
+  };
+  const clearPlace = () => {
+    setPlace(null);
+    setSelected(null);
+    moveMap(NYC_VIEW.center, NYC_VIEW.zoom);
+  };
+  async function locate(): Promise<LatLng | null> {
+    const p = await myPosition();
+    if (!p) {
+      Alert.alert('Location is off', 'Turn on location for Collab in Settings to see events near you.', [
+        { text: 'Not now', style: 'cancel' },
+        { text: 'Open Settings', onPress: () => Linking.openSettings().catch(() => {}) },
+      ]);
+      return null;
+    }
+    setMe(p);
+    return p;
+  }
+  async function goToMe() {
+    const p = await locate();
+    if (p) moveMap(p, 13.5);
+  }
+  async function pickNear(miles: number | null) {
+    setNearOpen(false);
+    setSelected(null);
+    if (miles === null) return clearPlace();
+    const p = me ?? (await locate());
+    if (!p) return;
+    setPlace({ type: 'near', miles, center: p });
+    moveMap(p, zoomForMiles(miles, p.lat));
+  }
+  function pickBorough(b: (typeof BOROUGHS)[number]) {
+    setSelected(null);
+    if (place?.type === 'borough' && place.borough === b.borough) return clearPlace();
+    setPlace({ type: 'borough', borough: b.borough });
+    moveMap(b.center, b.zoom);
+  }
+  const placeLabel =
+    place?.type === 'near' ? `within ${place.miles} mi of you` : place?.type === 'borough' ? `in ${place.borough}` : 'in this map area';
 
   // Group the list by day ("Today", "Tomorrow", "Friday, Nov 20").
   const days = useMemo(() => {
@@ -265,19 +314,82 @@ export default function Events() {
           </View>
         </Modal>
 
+        <Modal visible={nearOpen} transparent animationType="fade" onRequestClose={() => setNearOpen(false)}>
+          <Pressable style={styles.nearBackdrop} onPress={() => setNearOpen(false)} accessibilityLabel="Close">
+            <Pressable style={styles.nearSheet} onPress={() => {}}>
+              <Text style={styles.nearTitle}>Show events within</Text>
+              {[...NEAR_MILES, null].map((m) => {
+                const on = m === null ? place?.type !== 'near' : place?.type === 'near' && place.miles === m;
+                return (
+                  <Pressable
+                    key={String(m)}
+                    onPress={() => pickNear(m)}
+                    style={({ pressed }) => [styles.nearRow, pressed && { opacity: 0.7 }]}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: on }}
+                  >
+                    <Text style={[styles.nearText, on && styles.nearTextOn]}>{m === null ? 'Anywhere in NYC' : `${m} ${m === 1 ? 'mile' : 'miles'} of me`}</Text>
+                    {on ? <Ionicons name="checkmark" size={20} color={colors.blue} /> : null}
+                  </Pressable>
+                );
+              })}
+            </Pressable>
+          </Pressable>
+        </Modal>
+
         {MAP_SUPPORTED ? (
           <View style={[styles.mapCard, { height: Math.round(height * 0.32) }]}>
             <EventsMap
-              events={picked}
+              events={pins}
               selectedKey={selected?.key}
               onSelect={setSelected}
               onAreaChange={setMapArea}
+              focus={focus}
+              showMe={!!me}
               style={StyleSheet.absoluteFill}
             />
+            <Pressable
+              onPress={goToMe}
+              style={({ pressed }) => [styles.locate, pressed && { opacity: 0.8 }]}
+              accessibilityRole="button"
+              accessibilityLabel="Show my location"
+              hitSlop={6}
+            >
+              <Ionicons name="locate" size={20} color="#2A3B4D" />
+            </Pressable>
+            {!selected ? (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.placeRow} contentContainerStyle={styles.placeRowIn}>
+                <Pressable
+                  onPress={() => setNearOpen(true)}
+                  style={({ pressed }) => [styles.placeChip, place?.type === 'near' && styles.placeChipOn, pressed && { opacity: 0.85 }]}
+                  accessibilityRole="button"
+                >
+                  <Ionicons name="navigate" size={13} color={place?.type === 'near' ? colors.white : '#2A3B4D'} />
+                  <Text style={[styles.placeText, place?.type === 'near' && styles.placeTextOn]}>
+                    {place?.type === 'near' ? `Within ${place.miles} mi` : 'Near me'}
+                  </Text>
+                  <Ionicons name="chevron-down" size={12} color={place?.type === 'near' ? colors.white : '#2A3B4D'} />
+                </Pressable>
+                {BOROUGHS.map((b) => {
+                  const on = place?.type === 'borough' && place.borough === b.borough;
+                  return (
+                    <Pressable
+                      key={b.borough}
+                      onPress={() => pickBorough(b)}
+                      style={({ pressed }) => [styles.placeChip, on && styles.placeChipOn, pressed && { opacity: 0.85 }]}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: on }}
+                    >
+                      <Text style={[styles.placeText, on && styles.placeTextOn]}>{b.borough}</Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            ) : null}
             {moved && !selected ? (
               <Pressable
                 onPress={() => {
-                  setArea(mapArea);
+                  if (mapArea) setPlace({ type: 'rect', area: mapArea });
                   setSelected(null);
                 }}
                 style={({ pressed }) => [styles.searchArea, pressed && { opacity: 0.85 }]}
@@ -323,17 +435,14 @@ export default function Events() {
                 <Text style={styles.areaClearText}>See plans ›</Text>
               </Pressable>
             ) : null}
-            {area ? (
+            {place ? (
               <View style={styles.areaBar}>
                 <Ionicons name="map-outline" size={15} color={colors.textSecondary} />
                 <Text style={styles.areaText}>
-                  {shown.length} {shown.length === 1 ? 'event' : 'events'} in this map area
+                  {shown.length} {shown.length === 1 ? 'event' : 'events'} {placeLabel}
                 </Text>
                 <Pressable
-                  onPress={() => {
-                    setArea(null);
-                    setMapArea(null);
-                  }}
+                  onPress={clearPlace}
                   hitSlop={8}
                   style={styles.areaClear}
                   accessibilityRole="button"
@@ -637,6 +746,47 @@ const useStyles = makeStyles((colors) => ({
     shadowOffset: { width: 0, height: 3 },
     elevation: 4,
   },
+  locate: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgb(255,255,255)',
+    shadowColor: '#000',
+    shadowOpacity: 0.18,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 3,
+  },
+  placeRow: { position: 'absolute', left: 0, right: 0, bottom: 10, flexGrow: 0 },
+  placeRowIn: { paddingHorizontal: 10, gap: 6 },
+  placeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    height: 32,
+    paddingHorizontal: 12,
+    borderRadius: 16,
+    backgroundColor: 'rgb(255,255,255)',
+    shadowColor: '#000',
+    shadowOpacity: 0.15,
+    shadowRadius: 5,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
+  },
+  placeChipOn: { backgroundColor: 'rgb(42,59,77)' },
+  placeText: { fontFamily: fonts.bodySemibold, fontSize: 13, color: 'rgb(42,59,77)' },
+  placeTextOn: { color: 'rgb(255,255,255)' },
+  nearBackdrop: { flex: 1, backgroundColor: 'rgba(10,12,16,0.5)', justifyContent: 'flex-end' },
+  nearSheet: { backgroundColor: colors.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 20, paddingBottom: 36 },
+  nearTitle: { fontFamily: fonts.heading, fontSize: 20, color: colors.text, marginBottom: 6 },
+  nearRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 14 },
+  nearText: { fontFamily: fonts.bodyMedium, fontSize: 17, color: colors.text },
+  nearTextOn: { fontFamily: fonts.bodySemibold, color: colors.blue },
   searchAreaText: { fontFamily: fonts.bodySemibold, fontSize: 14, color: colors.white },
   areaBar: {
     flexDirection: 'row',

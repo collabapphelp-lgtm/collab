@@ -34,17 +34,29 @@ type Props = {
   selectedKey?: string | null;
   onSelect: (e: EventOccurrence | null) => void;
   style?: StyleProp<ViewStyle>;
-  /** Called when the person pans or zooms (not for the map's own first settle). */
+  /** Called when the person pans or zooms (not for the map's own first settle, or moves we make). */
   onAreaChange?: (a: MapArea) => void;
+  /** Move the camera here. A new object (new `n`) moves it again. */
+  focus?: { lat: number; lng: number; zoom: number; n: number } | null;
+  /** Show the blue "you are here" dot (only once location permission is granted). */
+  showMe?: boolean;
 };
 
-export function EventsMap({ events, selectedKey, onSelect, style, onAreaChange }: Props) {
-  // Apple Maps reports a few camera moves while it lays itself out; ignore those.
+export function EventsMap({ events, selectedKey, onSelect, style, onAreaChange, focus, showMe }: Props) {
+  // Apple Maps reports a few camera moves while it lays itself out (and while it animates our own moves); ignore those.
   const settled = useRef(false);
+  const map = useRef<AppleMapsTypes.MapView>(null);
   useEffect(() => {
     const t = setTimeout(() => (settled.current = true), 1500);
     return () => clearTimeout(t);
   }, []);
+  useEffect(() => {
+    if (!focus) return;
+    settled.current = false;
+    map.current?.setCameraPosition({ coordinates: { latitude: focus.lat, longitude: focus.lng }, zoom: focus.zoom }).catch(() => {});
+    const t = setTimeout(() => (settled.current = true), 1200);
+    return () => clearTimeout(t);
+  }, [focus]);
   const palette = useColors();
   // The same weekly open mic shouldn't stack 3 pins on top of each other in "This week".
   const pins = useMemo(() => {
@@ -73,11 +85,12 @@ export function EventsMap({ events, selectedKey, onSelect, style, onAreaChange }
 
   return (
     <AppleMaps.View
+      ref={map}
       style={style}
       cameraPosition={{ coordinates: NYC_CENTER, zoom: 11 }}
       markers={markers}
       uiSettings={{ compassEnabled: false, togglePitchEnabled: false, myLocationButtonEnabled: false }}
-      properties={{ pointsOfInterest: { including: [] }, selectionEnabled: false }}
+      properties={{ pointsOfInterest: { including: [] }, selectionEnabled: false, isMyLocationEnabled: !!showMe }}
       onMarkerClick={(m) => onSelect(pins.find((p) => p.key === m.id) ?? null)}
       onMapClick={() => onSelect(null)}
       onCameraMove={(c) => {
